@@ -247,6 +247,7 @@ function renderPanel(){
     ${p.pre?`<div class="pre">${esc(p.pre)}</div>`:''}<h2>${esc(p.name)}</h2>
     <p class="meta">${[p.note,p.info].filter(Boolean).map(esc).join(' · ')||'Nincs további adat az ábrán.'}</p>
     <p class="meta">${P[st.sel].parFam?'':'Szülei nem szerepelnek az ábrán. '}${A.size?`${A.size} ismert felmenő`:''}${A.size&&D.size?' · ':''}${D.size?`${D.size} leszármazott`:''}</p>
+    ${profileBlock(st.sel)}
     <h3>Kiemelés</h3>
     <div class="seg" id="modes">${[['line','Vérvonal'],['anc','Felmenők'],['desc','Leszármazottak'],['none','Nincs']].map(([k,t])=>`<button class="btn ${st.mode===k&&!st.to?'on':''}" data-mode="${k}">${t}</button>`).join('')}</div>
     <h3>Szülők</h3>${chips(par)}
@@ -258,6 +259,7 @@ function renderPanel(){
     ${st.to?`<div class="seg" style="margin-top:8px"><button class="btn" id="pclr">Útvonal törlése</button></div>`:''}${path}
     ${unsure?`<div class="warnbox">Ennél a személynél a szülő–gyermek kapcsolat az ábrán nem egyértelmű, ezért szaggatott vonal jelzi.</div>`:''}`;
   $('#px').onclick=clearSel;
+  if($('#pedit'))$('#pedit').onclick=()=>openEditor(st.sel);
   {const g=$('#pgrab');let y0=null;
    g.onpointerdown=e=>{y0=e.clientY;g.setPointerCapture(e.pointerId);};
    g.onpointerup=e=>{const dy=e.clientY-y0;y0=null;
@@ -297,6 +299,184 @@ attachSearch($('#q'),$('#res'),id=>{showTab('tree');select(id,{scale:.95});});
 addEventListener('keydown',e=>{if(e.key==='/'&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){e.preventDefault();$('#q').focus();}
   if(e.key==='Escape'&&st.sel&&document.activeElement===document.body)clearSel();});
 
+/* ---------- profilok: tárolás ---------- */
+const PS={mode:'init',admin:false,map:new Map(),note:'',db:null,assets:null,loaded:false};
+const emptyVal=v=>v==null||v===''||(Array.isArray(v)&&!v.some(r=>r&&(r.when||r.what)));
+const filled=d=>FIELD_KEYS.filter(k=>!emptyVal(d[k]));
+const hasProfile=id=>{const e=PS.map.get(id);return !!e&&(filled(e.d).length>0||!!e.d.photo||!!e.d.photoData);};
+const isShared=d=>d.status==='deceased'||d.consent===true;
+const feat=f=>PLAN.launchAllFree||PLAN.rank[PLAN.tier]>=PLAN.rank[PLAN.features[f]];
+function cleanProfile(d){
+  const o={};
+  FIELD_KEYS.forEach(k=>{
+    if(k==='tl'){const r=(d.tl||[]).map(x=>({when:String(x.when||'').trim(),what:String(x.what||'').trim()})).filter(x=>x.when||x.what);if(r.length)o.tl=r;}
+    else{const v=String(d[k]||'').trim();if(v)o[k]=v;}
+  });
+  if(d.status==='deceased'||d.status==='living')o.status=d.status;
+  if(d.consent===true&&o.status!=='deceased')o.consent=true;
+  if(d.photo)o.photo=d.photo;if(d.photoData)o.photoData=d.photoData;
+  return o;
+}
+const LS_KEY='csizi.profiles.v1';
+function lsRead(){try{return JSON.parse(localStorage.getItem(LS_KEY)||'{}');}catch(e){return {};}}
+function lsWrite(o){try{localStorage.setItem(LS_KEY,JSON.stringify(o));return true;}catch(e){return false;}}
+function profChanged(){
+  ids.forEach(i=>nodeEl[i].classList.toggle('hasp',hasProfile(i)));
+  const r=$('#role');
+  const txt={local:'Helyi mód',nodb:'Profilokhoz bejelentkezés kell'}[PS.mode]||(PS.mode==='db'?(PS.admin?'Szerkesztő':'Olvasó'):'');
+  r.hidden=!txt;r.textContent=txt;r.classList.toggle('ok',PS.mode==='db'&&PS.admin);
+  if(st.sel&&document.activeElement&&document.activeElement.id!=='pq'&&edEl.hidden)renderPanel();
+  if(!$('#infoView').hidden)renderInfo();
+}
+function initLocal(){
+  PS.mode='local';PS.admin=true;PS.loaded=true;
+  const o=lsRead();PS.map=new Map(Object.entries(o).map(([id,d])=>[id,{d,shared:isShared(d)}]));
+  profChanged();
+}
+async function initStore(){
+  const C=window.claude;
+  if(!C||typeof C.use!=='function'){initLocal();return;}
+  const race=(p,ms)=>Promise.race([Promise.resolve(p).catch(()=>null),new Promise(r=>setTimeout(()=>r(null),ms))]);
+  const [db,user]=await Promise.all([race(C.use('db'),10000),race(C.use('user'),10000)]);
+  if(!db){PS.mode='nodb';profChanged();return;}
+  PS.db=db;PS.mode='db';
+  try{PS.admin=!!(user&&await user.canEdit());}catch(e){PS.admin=false;}
+  if(PS.admin)PS.assets=await race(C.use('assets'),4000);
+  const sh=new Map(),pr=new Map();
+  const merge=()=>{const m=new Map();sh.forEach((d,id)=>m.set(id,{d,shared:true}));pr.forEach((d,id)=>{if(!m.has(id))m.set(id,{d,shared:false});});PS.map=m;PS.loaded=true;PS.note='';profChanged();};
+  const err=e=>{PS.note='A profilok most nem érhetők el ('+((e&&e.code)||'hiba')+').';profChanged();};
+  const snap=(map)=>s=>{map.clear();s.docs.forEach(d=>map.set(d.id,d.data()));merge();};
+  db.collection('profiles').onSnapshot(snap(sh),err);
+  if(PS.admin)db.collection('profilesPrivate').onSnapshot(snap(pr),err);
+  setTimeout(()=>{if(!PS.loaded){PS.note='A profilok betöltése tovább tart a szokásosnál…';profChanged();}},10000);
+  profChanged();
+}
+async function saveProfile(id,raw){
+  const d=cleanProfile(raw);d.updated=new Date().toISOString();
+  if(PS.mode==='local'){
+    const o=lsRead();o[id]=d;if(!lsWrite(o))throw {code:'storage'};
+    PS.map.set(id,{d,shared:isShared(d)});profChanged();return;
+  }
+  const sh=isShared(d);
+  await PS.db.collection(sh?'profiles':'profilesPrivate').doc(id).set(d);
+  await PS.db.collection(sh?'profilesPrivate':'profiles').doc(id).delete();
+}
+async function deleteProfile(id){
+  if(PS.mode==='local'){const o=lsRead();delete o[id];lsWrite(o);PS.map.delete(id);profChanged();return;}
+  await PS.db.collection('profiles').doc(id).delete();await PS.db.collection('profilesPrivate').doc(id).delete();
+}
+function resizeImage(file,max){
+  return new Promise((res,rej)=>{
+    const img=new Image(),u=URL.createObjectURL(file);
+    img.onload=()=>{URL.revokeObjectURL(u);const k=Math.min(1,max/Math.max(img.width,img.height));const c=document.createElement('canvas');
+      c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+      c.toBlob(b=>b?res({blob:b,url:c.toDataURL('image/jpeg',.85)}):rej(new Error('kép')),'image/jpeg',.85);};
+    img.onerror=()=>{URL.revokeObjectURL(u);rej(new Error('kép'));};img.src=u;
+  });
+}
+
+/* ---------- profilok: megjelenítés ---------- */
+const photoSrc=d=>d.photoData||(d.photo?'/_blob/'+d.photo:'');
+function profileBlock(id){
+  let out='';
+  const e=PS.map.get(id);
+  if(e&&hasProfile(id)){
+    const d=e.d,src=photoSrc(d);
+    out+=`<div class="prof">${src?`<img class="ph" alt="${esc(P[id].name)} fényképe" src="${esc(src)}">`:''}`;
+    SECTIONS.forEach(sec=>{
+      const fs=sec.fields.filter(f=>!emptyVal(d[f.k]));if(!fs.length)return;
+      out+=`<h4>${esc(sec.title)}</h4><dl>`+fs.map(f=>f.type==='timeline'
+        ?`<dt>${esc(f.t)}</dt><dd><ul class="tl">${d.tl.filter(r=>r.when||r.what).map(r=>`<li><b>${esc(r.when)}</b><span>${esc(r.what)}</span></li>`).join('')}</ul></dd>`
+        :`<dt>${esc(f.t)}</dt><dd>${esc(d[f.k])}</dd>`).join('')+'</dl>';
+    });
+    if(PS.admin&&!e.shared)out+=`<div class="priv">Ezt a profilt csak a szerkesztők látják. Jelöld elhunytnak, vagy kérd a személy hozzájárulását, hogy a családtagok is lássák.</div>`;
+    out+='</div>';
+  }
+  if(PS.admin&&feat('profiles'))out+=`<div class="seg" style="margin-top:12px"><button class="btn" id="pedit">${e&&hasProfile(id)?'Profil szerkesztése':'Profil kitöltése'}</button></div>`;
+  if(PS.mode==='nodb'&&!PS.admin)out+=`<p class="hint">A profilok megtekintéséhez jelentkezz be, vagy kérj meghívót a családfa szerkesztőjétől.</p>`;
+  if(PS.note)out+=`<p class="hint">${esc(PS.note)}</p>`;
+  return out;
+}
+
+/* ---------- profilok: szerkesztő ---------- */
+const edEl=document.createElement('div');edEl.id='editor';edEl.hidden=true;edEl.setAttribute('role','dialog');edEl.setAttribute('aria-modal','true');edEl.setAttribute('aria-label','Profil szerkesztése');
+document.body.appendChild(edEl);
+let ed=null;
+function tlRow(w,t){
+  const r=document.createElement('div');r.className='tlrow';
+  r.innerHTML='<input type="text" inputmode="numeric" placeholder="Év" aria-label="Év" maxlength="12"><input type="text" placeholder="Mi történt?" aria-label="Esemény"><button type="button" class="btn" aria-label="Sor törlése">×</button>';
+  r.children[0].value=w||'';r.children[1].value=t||'';r.children[2].onclick=()=>r.remove();return r;
+}
+function fieldHTML(f){
+  const qs=f.q?`<details class="qs"><summary>Mit kérdezz meg?</summary><ul>${f.q.map(q=>`<li>${esc(q)}</li>`).join('')}</ul></details>`:'';
+  if(f.type==='timeline')return `<div class="fld"><span class="lb">${esc(f.t)}</span><div id="tlbox"></div><div class="seg"><button type="button" class="btn" id="tladd">+ Esemény</button>${['Házasság','Költözés','Iskola','Katonaság','Kitüntetés'].map(x=>`<button type="button" class="btn" data-pre="${x}">${x}</button>`).join('')}</div>${qs}</div>`;
+  return `<div class="fld"><label for="f-${f.k}">${esc(f.t)}</label>${f.type==='area'?`<textarea id="f-${f.k}" data-k="${f.k}" rows="${f.rows||3}"></textarea>`:`<input id="f-${f.k}" data-k="${f.k}" type="text" autocomplete="off">`}${qs}</div>`;
+}
+function openEditor(id){
+  const cur=PS.map.get(id),d=cur?JSON.parse(JSON.stringify(cur.d)):{};
+  ed={id,photo:d.photo||'',photoData:d.photoData||'',dirty:false,old:d.photo||''};
+  const p=P[id];
+  edEl.innerHTML=`<form class="ed-box" id="edform" novalidate>
+    <h2>${esc(p.name)}</h2><p class="sub">${esc([p.pre,p.note,p.info].filter(Boolean).join(' · '))||'Profil kitöltése. Minden mező elhagyható, csak a kitöltöttek jelennek meg.'}</p>
+    <div class="fld"><span class="lb">Él még?</span><div class="stat" role="radiogroup" aria-label="Életben van-e">
+      <label><input type="radio" name="status" value="deceased"> Elhunyt</label><label><input type="radio" name="status" value="living"> Él</label><label><input type="radio" name="status" value=""> Nem tudom</label></div>
+      <div class="stat" id="consentRow"><label><input type="checkbox" id="consent"> A személy hozzájárult, hogy a profilja megjelenjen a családtagoknak</label></div>
+      <p class="hint" id="visHint"></p></div>
+    <div class="fld"><span class="lb">Fénykép</span><div class="phbox"><img id="phimg" alt="" hidden><div><input type="file" id="phfile" accept="image/*" aria-label="Fénykép kiválasztása"> <button type="button" class="btn" id="phdel" hidden>Fénykép törlése</button><p class="hint" id="phhint"></p></div></div></div>
+    ${SECTIONS.map((s,i)=>`<details class="ed-sec" ${(i<2||s.fields.some(f=>!emptyVal(d[f.k])))?'open':''}><summary>${esc(s.title)}</summary>${s.fields.map(fieldHTML).join('')}</details>`).join('')}
+    <p class="ed-msg" id="edmsg" role="status"></p>
+    <div class="ed-actions"><button type="submit" class="btn pri" id="edsave">Mentés</button><button type="button" class="btn" id="edcancel">Mégse</button><button type="button" class="btn" id="edq">Kérdéslista másolása</button>${cur?'<button type="button" class="btn dng" id="eddel">Profil törlése</button>':''}</div>
+  </form>`;
+  const f=$('#edform');
+  FIELD_KEYS.forEach(k=>{const el=f.querySelector(`[data-k="${k}"]`);if(el)el.value=d[k]||'';});
+  const tb=$('#tlbox');(d.tl&&d.tl.length?d.tl:[]).forEach(r=>tb.appendChild(tlRow(r.when,r.what)));
+  $('#tladd').onclick=()=>{const r=tlRow('','');tb.appendChild(r);r.children[0].focus();};
+  f.querySelectorAll('[data-pre]').forEach(b=>b.onclick=()=>{const r=tlRow('',b.dataset.pre+': ');tb.appendChild(r);r.children[0].focus();});
+  f.querySelectorAll('[name=status]').forEach(r=>{r.checked=(d.status||'')===r.value;});
+  $('#consent').checked=d.consent===true;
+  const vis=()=>{const s=f.querySelector('[name=status]:checked').value,c=$('#consent').checked;
+    $('#consentRow').hidden=s==='deceased';
+    $('#visHint').textContent=(s==='deceased'||c)?'A profilt a családfát megnyitó, bejelentkezett olvasók is látják.':'Amíg a személy nincs elhunytnak jelölve, vagy nincs hozzájárulás, a profilt csak a szerkesztők látják.';};
+  f.addEventListener('change',e=>{ed.dirty=true;vis();});f.addEventListener('input',()=>{ed.dirty=true;});vis();
+  const showPh=()=>{const src=photoSrc(ed),im=$('#phimg');im.hidden=!src;if(src)im.src=src;$('#phdel').hidden=!src;};
+  const canPh=PS.mode==='local'||!!PS.assets;
+  $('#phfile').hidden=!canPh;$('#phhint').textContent=canPh?'':'Fényképfeltöltés itt nem érhető el.';showPh();
+  $('#phfile').onchange=async e=>{const file=e.target.files[0];if(!file)return;
+    try{const r=await resizeImage(file,520);
+      if(PS.mode==='local'){ed.photoData=r.url;}
+      else{const up=await PS.assets.upload(r.blob,{type:'image/jpeg'});ed.photo=up.id;ed.photoData='';}
+      ed.dirty=true;showPh();}catch(er){msg('A fénykép feltöltése nem sikerült.',true);}};
+  $('#phdel').onclick=()=>{ed.photo='';ed.photoData='';ed.dirty=true;$('#phfile').value='';showPh();};
+  const msg=(t,err)=>{const m=$('#edmsg');m.textContent=t;m.className='ed-msg'+(err?' err':'');};
+  const close=()=>{edEl.hidden=true;edEl.innerHTML='';ed=null;document.body.style.overflow='';if(st.sel)renderPanel();const b=$('#pedit');if(b)b.focus();};
+  let armed=false;
+  $('#edcancel').onclick=()=>{if(ed.dirty&&!armed){armed=true;$('#edcancel').textContent='Biztosan eldobod a módosításokat?';return;}close();};
+  if(cur)$('#eddel').onclick=async function(){if(!this.dataset.sure){this.dataset.sure=1;this.textContent='Biztosan törlöd?';return;}
+    try{await deleteProfile(id);close();}catch(er){msg('A törlés nem sikerült.',true);}};
+  $('#edq').onclick=async()=>{const t=questionText(id,collect());
+    try{await navigator.clipboard.writeText(t);msg('A kérdéslistát a vágólapra másoltam.');}
+    catch(e){let ta=$('#qta');if(!ta){ta=document.createElement('textarea');ta.id='qta';ta.readOnly=true;ta.rows=8;ta.style.cssText='width:100%;margin-top:8px';$('#edmsg').after(ta);}ta.value=t;ta.focus();ta.select();msg('Másold ki a szöveget innen.');}};
+  function collect(){
+    const o={};FIELD_KEYS.forEach(k=>{const el=f.querySelector(`[data-k="${k}"]`);if(el)o[k]=el.value;});
+    o.tl=[...tb.children].map(r=>({when:r.children[0].value,what:r.children[1].value}));
+    o.status=f.querySelector('[name=status]:checked').value;o.consent=$('#consent').checked;o.photo=ed.photo;o.photoData=ed.photoData;return o;}
+  f.onsubmit=async e=>{e.preventDefault();$('#edsave').disabled=true;msg('Mentés…');
+    try{await saveProfile(id,collect());
+      if(ed.old&&ed.old!==ed.photo&&PS.assets){try{await PS.assets.delete(ed.old);}catch(x){}}
+      close();}
+    catch(er){$('#edsave').disabled=false;msg(er&&er.code==='invalid_argument'?'Nincs jogosultságod a mentéshez.':'A mentés nem sikerült. Próbáld újra.',true);}};
+  edEl.hidden=false;document.body.style.overflow='hidden';
+  if(!isNarrow()){const first=f.querySelector('textarea,input[type=text]');if(first)first.focus({preventScroll:true});}
+  edEl.scrollTop=0;f.scrollTop=0;
+}
+edEl.addEventListener('keydown',e=>{if(e.key==='Escape'&&ed){e.preventDefault();$('#edcancel').click();}});
+edEl.addEventListener('pointerdown',e=>{if(e.target===edEl&&ed)$('#edcancel').click();});
+function questionText(id,d){
+  const p=P[id];const lines=[`Családfa-kérdések: ${p.name}`,'','Kérlek, válaszolj arra, amit tudsz. Ami nem megy, nyugodtan hagyd ki. Egy-egy emlék, fénykép is nagy segítség.',''];
+  let n=0;SECTIONS.forEach(s=>s.fields.forEach(f=>{if(!f.q||!emptyVal(d[f.k]))return;f.q.forEach(q=>{lines.push(`${++n}. ${q}`);});}));
+  if(!n)lines.push('Minden mező ki van töltve.');return lines.join('\n');
+}
+
 /* ---------- fülek ---------- */
 function showTab(t){
   ['tree','list','info'].forEach(k=>{$('#'+k+'View').hidden=k!==t;$('#t-'+k).setAttribute('aria-selected',k===t);});
@@ -327,7 +507,6 @@ $('#ls').addEventListener('change',e=>{const [k,d]=e.target.value.split(':');sor
 
 /* ---------- értelmezés ---------- */
 function renderInfo(){
-  if($('#infoBox').dataset.done)return;$('#infoBox').dataset.done=1;
   const couples=FAM.filter(f=>f.p.length===2),withKids=FAM.filter(f=>f.c.length);
   const years=ids.filter(i=>P[i].year).map(i=>P[i]).sort((a,b)=>a.year-b.year);
   const biggest=[...FAM].sort((a,b)=>b.c.length-a.c.length)[0];
@@ -348,6 +527,7 @@ function renderInfo(){
     <div class="kpi"><b>${withKids.length}</b><span>család gyermekekkel</span></div>
     <div class="kpi"><b>${maxGen+1}</b><span>sor (nemzedék) az ábrán</span></div>
     <div class="kpi"><b>${years[0].year}–${years[years.length-1].year}</b><span>feltüntetett évszámok</span></div>
+    <div class="kpi"><b>${ids.filter(hasProfile).length}/${ids.length}</b><span>kitöltött profil</span></div>
   </div>
   <h2>Hogyan olvasd?</h2>
   <div class="read">
@@ -361,6 +541,15 @@ function renderInfo(){
   <h2>A legfiatalabbak felmenői</h2>
   <p>${lk('abigel')} és ${lk('boldizsar')} ismert felmenőinek száma együtt <b>${ancY.size}</b>, a leghosszabb felmenő-lánc <b>${depth}</b> lépés. A legkorábbi feltüntetett évszám: ${lk(years[0].id,'')} ${years[0].year}.</p>
   <p>A legnagyobb testvércsoport: ${biggest.c.map(c=>lk(c)).join(' ')} (${biggest.c.length} gyermek, szüleik: ${biggest.p.map(x=>esc(P[x].name)).join(' és ')}).</p>
+  <h2>Hogyan gyűjts adatot a rokonoktól?</h2>
+  <ul class="guide">
+    <li>Az idősebb rokonokkal kezdd, ők emlékeznek a legtöbb nemzedékre.</li>
+    <li>Egy beszélgetés legyen rövid (egy-két óra), és ne zúdítsd rájuk a kérdéseket. A neveket, dátumokat később is meg lehet kérdezni.</li>
+    <li>Régi fényképek, iratok segítenek az emlékezésben. Mutass fotót, és kérdezz rá, ki van rajta.</li>
+    <li>Ha zavarja a hangfelvétel, jegyzetelj. A profil szerkesztőjében minden mező alatt találsz kérdésjavaslatot, és a „Kérdéslista másolása” gombbal elküldhető kérdéssort kapsz.</li>
+    <li>Élő rokon adatait csak a hozzájárulásával tedd láthatóvá. A program alapból elrejti a nem elhunyt, hozzájárulás nélküli profilokat az olvasók elől.</li>
+  </ul>
+  <p class="hint">Ötletek forrásai (a kivonatok alapján): <a href="https://familytreemagazine.com/storytelling/interviewing/interview-questions/" target="_blank" rel="noopener">Family Tree Magazine</a>, <a href="https://myheritage.com/wiki/How_to_interview_family_members_for_genealogy" target="_blank" rel="noopener">MyHeritage</a>, <a href="https://www.genealogy.com/articles/research/70_tipsoral.html" target="_blank" rel="noopener">Genealogy.com</a>, <a href="https://oralhistory.library.ucla.edu/pages/family_history" target="_blank" rel="noopener">UCLA</a>.</p>
   <h2>Ellenőrizendő pontok</h2>
   <p>Ezeket az ábrából nem lehetett egyértelműen leolvasni. Javítsd, ha tudod a valóságot:</p>
   <ul>${checks.map(c=>`<li>${c}</li>`).join('')}<li>A „Fekete–Irinyi” oszlopban (Fekete Péter → Irinyi György → Fekete László) a vezetéknevek váltakoznak, ezért a két kapcsolat szaggatott.</li></ul>
@@ -370,6 +559,7 @@ function renderInfo(){
 
 /* ---------- indítás ---------- */
 function layoutNav(){const nav=document.querySelector('.tabs');if(isNarrow())$('#app').appendChild(nav);else document.querySelector('.top').appendChild(nav);}
+initStore();
 layoutNav();mqM.addEventListener('change',()=>{layoutNav();if(st.sel){renderPanel();$('#panel').hidden=!panelOpen;}drawVP();});
 $('#cnt').textContent=`${ids.length} személy · ${FAM.filter(f=>f.p.length===2).length} házaspár`;
 addEventListener('resize',drawVP);

@@ -144,7 +144,7 @@ function animateTo(t,ms){
   anim=requestAnimationFrame(step);
 }
 const usableW=()=>{const v=vsize();return panelOpen&&!isNarrow()?v.w-370:v.w;};
-const usableH=()=>{const v=vsize();return panelOpen&&isNarrow()?Math.max(140,v.h-$('#panel').offsetHeight-10):v.h;};
+const usableH=()=>{const v=vsize();return isNarrow()&&$('#treeView').classList.contains('sheet')?Math.max(140,v.h-$('#selbar').offsetHeight-14):v.h;};
 function camFor(cx,cy,s){return{s,x:usableW()/2-cx*s,y:usableH()/2-cy*s};}
 function fitAll(){const u=usableW(),uh=usableH();const s=Math.max(.04,Math.min(u/WORLD_W,uh/WORLD_H)*.96);animateTo({s,x:(u-WORLD_W*s)/2,y:(uh-WORLD_H*s)/2},350);}
 function focusOn(id,s){const p=P[id];animateTo(camFor(p.x+BW/2,p.y+BH/2,s||Math.max(cam.s,.85)),450);}
@@ -188,7 +188,7 @@ mini.addEventListener('pointerdown',e=>{mini.setPointerCapture(e.pointerId);canc
 mini.addEventListener('pointerup',()=>{mini.onpointermove=null;});
 
 /* ---------- kijelölés és kiemelés ---------- */
-const st={sel:null,mode:'line',to:null,sheet:'peek'};
+const st={sel:null,mode:'line',to:null,sheet:'peek',hist:[]};
 function bfsPath(a,b){
   const prev={[a]:null},q=[a];
   while(q.length){const x=q.shift();if(x===b)break;
@@ -219,22 +219,22 @@ function applyHL(){
 }
 function select(id,o){
   o=o||{};st.sel=id;if(o.keepTo!==true)st.to=null;panelOpen=true;
-  if(isNarrow())st.sheet='peek';
   $('#treeView').classList.add('sheet');
   renderPanel();applyHL();$('#zsel').hidden=false;
   if(o.center!==false)focusOn(id,o.scale);else keepVisible(id);
 }
 function keepVisible(id){
-  if(!isNarrow())return;const p=P[id],v=vsize(),sx=cam.x+(p.x+BW/2)*cam.s,sy=cam.y+(p.y+BH/2)*cam.s,uh=usableH();
+  if(!isNarrow()||$('#treeView').hidden)return;const p=P[id],v=vsize(),sx=cam.x+(p.x+BW/2)*cam.s,sy=cam.y+(p.y+BH/2)*cam.s,uh=usableH();
   if(sy>uh-BH*cam.s*.6||sy<40||sx<20||sx>v.w-20)focusOn(id,cam.s);
 }
 function setSheet(x){st.sheet=x;const el=$('#panel');el.className=x;if(x==='peek'&&st.sel)keepVisible(st.sel);}
-function clearSel(){st.sel=null;st.to=null;panelOpen=false;$('#treeView').classList.remove('sheet');$('#panel').hidden=true;$('#zsel').hidden=true;applyHL();}
+function clearSel(){st.sel=null;st.to=null;panelOpen=false;$('#treeView').classList.remove('sheet');$('#panel').hidden=true;$('#zsel').hidden=true;applyHL();renderFocus();renderSelbar();}
 
 /* ---------- részletpanel ---------- */
 const lk=(id,extra)=>`<button class="lk" data-go="${id}">${esc(P[id].name)}${extra?`<small>${esc(extra)}</small>`:''}</button>`;
 const chips=a=>a.length?`<div class="chips">${a.map(i=>lk(i,P[i].info)).join('')}</div>`:'<p class="hint">Nem szerepel az ábrán.</p>';
 function renderPanel(){
+  if(isNarrow()){renderFocus();renderSelbar();return;}
   const el=$('#panel'),p=P[st.sel];el.hidden=false;
   const par=parentsOf(st.sel),sp=spousesOf(st.sel),kids=kidsOf(st.sel),sib=sibsOf(st.sel);
   const A=ancestors(st.sel),D=descendants(st.sel);
@@ -271,6 +271,59 @@ function renderPanel(){
   attachSearch($('#pq'),$('#pres'),id=>{if(id!==st.sel){st.to=id;renderPanel();applyHL();}},st.sel);
 }
 
+
+/* ---------- telefon: Személy nézet és kijelölés-sáv ---------- */
+const MODES=[['line','Vérvonal'],['anc','Felmenők'],['desc','Leszármazottak'],['none','Nincs']];
+const modeBtns=()=>MODES.map(([k,t])=>`<button class="btn ${st.mode===k&&!st.to?'on':''}" data-mode="${k}">${t}</button>`).join('');
+function pcard(i){const q=P[i],sub=[q.note,q.info].filter(Boolean).join(' · ');
+  return `<button class="pc" data-go="${i}">${q.pre?`<span class="pre">${esc(q.pre)}</span>`:''}<span class="nm">${esc(q.name)}</span>${sub?`<small>${esc(sub)}</small>`:''}</button>`;}
+const pcards=(a,empty)=>a.length?`<div class="cards">${a.map(pcard).join('')}</div>`:(empty?`<p class="hint">${empty}</p>`:'');
+function renderSelbar(){
+  const el=$('#selbar');if(!st.sel){el.innerHTML='';return;}
+  const p=P[st.sel];
+  el.innerHTML=`<div class="sb-top"><div class="sb-t"><b>${esc(p.name)}</b><small>${esc([p.note,p.info].filter(Boolean).join(' · '))||'&nbsp;'}</small></div><button class="btn pri" id="sbopen">Megnyitás</button><button class="sbx" id="sbx" aria-label="Bezárás">×</button></div><div class="seg rowscroll">${modeBtns()}</div>`;
+  $('#sbopen').onclick=()=>openPerson(st.sel);
+  $('#sbx').onclick=clearSel;
+  el.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{st.mode=b.dataset.mode;st.to=null;applyHL();renderSelbar();});
+}
+function renderFocus(){
+  const box=$('#focusBox');
+  if(!st.sel){box.innerHTML='<div class="fv-empty"><h2>Válassz egy személyt</h2><p class="hint">Keress névre a fenti mezőben, vagy koppints valakire a Fa fülön.</p></div>';return;}
+  const id=st.sel,p=P[id],par=parentsOf(id),sp=spousesOf(id),kids=kidsOf(id),sib=sibsOf(id),A=ancestors(id),D=descendants(id);
+  const unsure=p.parFam&&p.parFam.u.includes(id);
+  let path='';
+  if(st.to){const r=bfsPath(id,st.to);
+    path=r?`<p class="hint">Legrövidebb út (${r.length-1} lépés):</p><ol class="path">${r.map(s=>`<li><span class="rel">${s.rel||'kiindulás'}</span>${lk(s.id)}</li>`).join('')}</ol>`:'<p class="hint">Nincs összekötő út az ábrán.</p>';}
+  const pb=profileBlock(id);
+  box.innerHTML=`<div class="fv-bar">${st.hist.length?'<button class="btn" id="fback">← Vissza</button>':'<span></span>'}<button class="btn" id="ftree">Megmutatom a fán</button></div>
+    <h3 class="fv-h">Szülők</h3>${pcards(par,'Szülei nem szerepelnek az ábrán.')}
+    <div class="fv-main">${p.pre?`<div class="pre">${esc(p.pre)}</div>`:''}<h2>${esc(p.name)}</h2>
+      <p class="meta">${[p.note,p.info].filter(Boolean).map(esc).join(' · ')||'Nincs további adat az ábrán.'}</p>
+      <p class="meta">${A.size?`${A.size} ismert felmenő`:''}${A.size&&D.size?' · ':''}${D.size?`${D.size} leszármazott`:''}</p></div>
+    ${pb?`<div class="fv-prof">${pb}</div>`:''}
+    ${sp.length?`<h3 class="fv-h">Házastárs</h3>${pcards(sp)}`:''}
+    ${kids.length?`<h3 class="fv-h">Gyermekek</h3>${pcards(kids)}`:''}
+    ${sib.length?`<h3 class="fv-h">Testvérek</h3>${pcards(sib)}`:''}
+    <h3 class="fv-h">Kiemelés a fán</h3><div class="seg rowscroll">${modeBtns()}</div>
+    <h3 class="fv-h">Kapcsolat másvalakivel</h3>
+    <div class="mini2"><input id="pq" type="search" placeholder="Kihez? Írd be a nevét…" autocomplete="off" aria-label="Kapcsolat keresése"><div class="res" id="pres" hidden></div></div>
+    ${st.to?`<div class="seg" style="margin-top:8px"><button class="btn" id="pclr">Útvonal törlése</button></div>`:''}${path}
+    ${unsure?`<div class="warnbox">Ennél a személynél a szülő–gyermek kapcsolat az ábrán nem egyértelmű, ezért szaggatott vonal jelzi.</div>`:''}`;
+  box.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>openPerson(b.dataset.go));
+  if($('#fback'))$('#fback').onclick=()=>{const prev=st.hist.pop();if(prev){select(prev,{center:false});showTab('focus');const sc=document.querySelector('#focusView .scroll');if(sc)sc.scrollTop=0;}};
+  $('#ftree').onclick=()=>showTab('tree');
+  if($('#pedit'))$('#pedit').onclick=()=>openEditor(st.sel);
+  box.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{st.mode=b.dataset.mode;st.to=null;renderFocus();renderSelbar();applyHL();});
+  if($('#pclr'))$('#pclr').onclick=()=>{st.to=null;renderFocus();applyHL();};
+  attachSearch($('#pq'),$('#pres'),x=>{if(x!==st.sel){st.to=x;renderFocus();applyHL();}},st.sel);
+}
+function openPerson(id){
+  if(!isNarrow()){showTab('tree');select(id,{scale:.95});return;}
+  if(st.sel&&st.sel!==id){st.hist.push(st.sel);if(st.hist.length>40)st.hist.shift();}
+  select(id,{center:false});showTab('focus');
+  const sc=document.querySelector('#focusView .scroll');if(sc)sc.scrollTop=0;
+}
+
 /* ---------- keresés ---------- */
 const hay={};ids.forEach(i=>{const p=P[i];hay[i]=norm([p.pre,p.name,p.note,p.info].join(' '));});
 function find(q,skip){
@@ -295,7 +348,7 @@ function attachSearch(inp,box,pick,skip){
     else if(e.key==='Escape'){box.hidden=true;inp.blur();}
   });
 }
-attachSearch($('#q'),$('#res'),id=>{showTab('tree');select(id,{scale:.95});});
+attachSearch($('#q'),$('#res'),id=>{openPerson(id);});
 addEventListener('keydown',e=>{if(e.key==='/'&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){e.preventDefault();$('#q').focus();}
   if(e.key==='Escape'&&st.sel&&document.activeElement===document.body)clearSel();});
 
@@ -479,8 +532,11 @@ function questionText(id,d){
 
 /* ---------- fülek ---------- */
 function showTab(t){
-  ['tree','list','info'].forEach(k=>{$('#'+k+'View').hidden=k!==t;$('#t-'+k).setAttribute('aria-selected',k===t);});
+  if(t==='focus'&&!isNarrow())t='tree';
+  ['tree','list','info','focus'].forEach(k=>{$('#'+k+'View').hidden=k!==t;$('#t-'+k).setAttribute('aria-selected',k===t);});
   if(t==='list')renderList();if(t==='info')renderInfo();
+  if(t==='focus')renderFocus();
+  if(t==='tree'&&isNarrow())requestAnimationFrame(()=>{drawVP();if(st.sel)focusOn(st.sel,Math.max(cam.s,.7));});
 }
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 
@@ -500,7 +556,7 @@ function renderList(){
     rows.map(r=>{const par=names(parentsOf(r.id)),sp=names(spousesOf(r.id));
       return `<tr><td>${P[r.id].pre?`<small style="color:var(--muted);font-style:italic">${esc(P[r.id].pre)} </small>`:''}<button class="lk" data-go="${r.id}">${esc(r.name)}</button></td><td class="num${r.info?'':' emp'}" data-l="Adat">${esc(r.info||'')}</td><td${par.length?'':' class="emp"'} data-l="Szülők">${par.join(' és ')||none}</td><td${sp.length?'':' class="emp"'} data-l="Házastárs">${sp.join(', ')||none}</td><td class="num${r.kid?'':' emp'}" data-l="Gyermek">${r.kid||''}</td></tr>`;}).join('')+'</tbody></table>';
   $('#listBox').querySelectorAll('th[data-k]').forEach(h=>h.onclick=()=>{const k=h.dataset.k;if(sortS.k===k)sortS.d*=-1;else{sortS.k=k;sortS.d=1;}renderList();});
-  $('#listBox').querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{showTab('tree');select(b.dataset.go,{scale:.95});});
+  $('#listBox').querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{openPerson(b.dataset.go);});
 }
 $('#lq').addEventListener('input',renderList);
 $('#ls').addEventListener('change',e=>{const [k,d]=e.target.value.split(':');sortS.k=k;sortS.d=+d;renderList();});
@@ -554,13 +610,13 @@ function renderInfo(){
   <p>Ezeket az ábrából nem lehetett egyértelműen leolvasni. Javítsd, ha tudod a valóságot:</p>
   <ul>${checks.map(c=>`<li>${c}</li>`).join('')}<li>A „Fekete–Irinyi” oszlopban (Fekete Péter → Irinyi György → Fekete László) a vezetéknevek váltakoznak, ezért a két kapcsolat szaggatott.</li></ul>
   <p class="hint">Forrás: csizi_final_final_v5.pdf. A szerkezet kézi leolvasással készült, egy elírás vagy rossz kapcsolat bármelyik helyen előfordulhat.</p>`;
-  $('#infoBox').querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{showTab('tree');select(b.dataset.go,{scale:.95});});
+  $('#infoBox').querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{openPerson(b.dataset.go);});
 }
 
 /* ---------- indítás ---------- */
-function layoutNav(){const nav=document.querySelector('.tabs');if(isNarrow())$('#app').appendChild(nav);else document.querySelector('.top').appendChild(nav);}
+function layoutNav(){$('#q').placeholder=isNarrow()?'Keresés…':'Keresés névre, helyre, évre…  ( / )';const nav=document.querySelector('.tabs');if(isNarrow())$('#app').appendChild(nav);else document.querySelector('.top').appendChild(nav);}
 initStore();
-layoutNav();mqM.addEventListener('change',()=>{layoutNav();if(st.sel){renderPanel();$('#panel').hidden=!panelOpen;}drawVP();});
+layoutNav();mqM.addEventListener('change',()=>{layoutNav();if(!isNarrow()&&!$('#focusView').hidden)showTab('tree');if(st.sel){renderPanel();$('#panel').hidden=!panelOpen;}drawVP();});
 $('#cnt').textContent=`${ids.length} személy · ${FAM.filter(f=>f.p.length===2).length} házaspár`;
 addEventListener('resize',drawVP);
 document.getElementById('panel').addEventListener('wheel',e=>e.stopPropagation());
@@ -568,5 +624,6 @@ requestAnimationFrame(()=>{
   const start='abigel';st.sel=start;panelOpen=!isNarrow();
   renderPanel();$('#panel').hidden=!panelOpen;applyHL();$('#zsel').hidden=false;
   const p=P[start];Object.assign(cam,camFor(p.x+BW/2,p.y-BH*1.6,isNarrow()?.8:.62));applyCam();
+  if(isNarrow())showTab('focus');
 });
 })();

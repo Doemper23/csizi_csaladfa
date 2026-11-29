@@ -6,9 +6,10 @@
       <div class="res" id="res" role="listbox" hidden></div>
     </div>
     <nav class="tabs" role="tablist" aria-label="Nézetek">
-      <button role="tab" id="t-tree" aria-selected="true" data-tab="tree">Családfa</button>
+      <button role="tab" id="t-focus" aria-selected="false" data-tab="focus">Személy</button>
+      <button role="tab" id="t-tree" aria-selected="true" data-tab="tree"><span class="lg">Családfa</span><span class="sh">Fa</span></button>
       <button role="tab" id="t-list" aria-selected="false" data-tab="list">Lista</button>
-      <button role="tab" id="t-info" aria-selected="false" data-tab="info">Értelmezés</button>
+      <button role="tab" id="t-info" aria-selected="false" data-tab="info"><span class="lg">Értelmezés</span><span class="sh">Infó</span></button>
     </nav>
   </header>
   <main>
@@ -23,7 +24,9 @@
       <div class="mini" id="mini" aria-label="Térkép"></div>
       <div class="legend">Gyűrű = házaspár · alatta a gyermekek · szaggatott vonal = ellenőrizendő kapcsolat</div>
       <aside id="panel" hidden aria-live="polite"></aside>
+      <div id="selbar"></div>
     </section>
+    <section class="pane" id="focusView" hidden><div class="scroll"><div class="wrap fv" id="focusBox"></div></div></section>
     <section class="pane" id="listView" hidden><div class="scroll"><div class="wrap"><div class="ltools"><input id="lq" type="search" placeholder="Szűrés a listában…" aria-label="Szűrés a listában"><select id="ls" aria-label="Rendezés"><option value="name:1">Név A–Z</option><option value="name:-1">Név Z–A</option><option value="year:1">Évszám szerint</option><option value="kid:1">Gyermekek száma</option></select></div><div class="tw" id="listBox"></div></div></div></section>
     <section class="pane" id="infoView" hidden><div class="scroll"><div class="wrap info" id="infoBox"></div></div></section>
   </main>

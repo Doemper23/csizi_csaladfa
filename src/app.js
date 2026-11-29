@@ -2,6 +2,7 @@
 'use strict';
 const BW=176,BH=84,RG=46,GAP=28,ROWH=200,PAD=110;
 const $=s=>document.querySelector(s);
+const mqM=matchMedia('(max-width:820px)');const isNarrow=()=>mqM.matches;
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const norm=s=>s.normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
 
@@ -142,11 +143,12 @@ function animateTo(t,ms){
   const step=now=>{const k=Math.min(1,(now-t0)/ms),e=1-Math.pow(1-k,3);cam.s=a.s+(t.s-a.s)*e;cam.x=a.x+(t.x-a.x)*e;cam.y=a.y+(t.y-a.y)*e;applyCam();if(k<1)anim=requestAnimationFrame(step);};
   anim=requestAnimationFrame(step);
 }
-const usableW=()=>{const v=vsize();return panelOpen&&innerWidth>820?v.w-370:v.w;};
-function camFor(cx,cy,s){const v=vsize();return{s,x:usableW()/2-cx*s,y:v.h/2-cy*s};}
-function fitAll(){const v=vsize(),u=usableW();const s=Math.max(.08,Math.min(u/WORLD_W,v.h/WORLD_H)*.96);animateTo({s,x:(u-WORLD_W*s)/2,y:(v.h-WORLD_H*s)/2},350);}
+const usableW=()=>{const v=vsize();return panelOpen&&!isNarrow()?v.w-370:v.w;};
+const usableH=()=>{const v=vsize();return panelOpen&&isNarrow()?Math.max(140,v.h-$('#panel').offsetHeight-10):v.h;};
+function camFor(cx,cy,s){return{s,x:usableW()/2-cx*s,y:usableH()/2-cy*s};}
+function fitAll(){const u=usableW(),uh=usableH();const s=Math.max(.04,Math.min(u/WORLD_W,uh/WORLD_H)*.96);animateTo({s,x:(u-WORLD_W*s)/2,y:(uh-WORLD_H*s)/2},350);}
 function focusOn(id,s){const p=P[id];animateTo(camFor(p.x+BW/2,p.y+BH/2,s||Math.max(cam.s,.85)),450);}
-function zoomAt(f,mx,my){const ns=Math.min(1.8,Math.max(.08,cam.s*f));cam.x=mx-(mx-cam.x)*ns/cam.s;cam.y=my-(my-cam.y)*ns/cam.s;cam.s=ns;applyCam();}
+function zoomAt(f,mx,my){const ns=Math.min(1.8,Math.max(.04,cam.s*f));cam.x=mx-(mx-cam.x)*ns/cam.s;cam.y=my-(my-cam.y)*ns/cam.s;cam.s=ns;applyCam();}
 {
   const ptrs=new Map();let drag=null,pinch=null;
   view.addEventListener('pointerdown',e=>{
@@ -157,7 +159,7 @@ function zoomAt(f,mx,my){const ns=Math.min(1.8,Math.max(.08,cam.s*f));cam.x=mx-(
   view.addEventListener('pointermove',e=>{
     if(!ptrs.has(e.pointerId))return;ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(pinch&&ptrs.size>=2){const [a,b]=[...ptrs.values()];const d=Math.hypot(a.x-b.x,a.y-b.y);const r=view.getBoundingClientRect();
-      const ns=Math.min(1.8,Math.max(.08,pinch.s*d/pinch.d)),mx=(a.x+b.x)/2-r.left,my=(a.y+b.y)/2-r.top;
+      const ns=Math.min(1.8,Math.max(.04,pinch.s*d/pinch.d)),mx=(a.x+b.x)/2-r.left,my=(a.y+b.y)/2-r.top;
       cam.x=mx-(mx-cam.x)*ns/cam.s;cam.y=my-(my-cam.y)*ns/cam.s;cam.s=ns;applyCam();return;}
     if(drag){const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.moved&&Math.hypot(dx,dy)>5){drag.moved=true;view.classList.add('drag');}
       if(drag.moved){cam.x=drag.cx+dx;cam.y=drag.cy+dy;applyCam();}}
@@ -186,7 +188,7 @@ mini.addEventListener('pointerdown',e=>{mini.setPointerCapture(e.pointerId);canc
 mini.addEventListener('pointerup',()=>{mini.onpointermove=null;});
 
 /* ---------- kijelölés és kiemelés ---------- */
-const st={sel:null,mode:'line',to:null};
+const st={sel:null,mode:'line',to:null,sheet:'peek'};
 function bfsPath(a,b){
   const prev={[a]:null},q=[a];
   while(q.length){const x=q.shift();if(x===b)break;
@@ -217,10 +219,17 @@ function applyHL(){
 }
 function select(id,o){
   o=o||{};st.sel=id;if(o.keepTo!==true)st.to=null;panelOpen=true;
+  if(isNarrow())st.sheet='peek';
+  $('#treeView').classList.add('sheet');
   renderPanel();applyHL();$('#zsel').hidden=false;
-  if(o.center!==false)focusOn(id,o.scale);
+  if(o.center!==false)focusOn(id,o.scale);else keepVisible(id);
 }
-function clearSel(){st.sel=null;st.to=null;panelOpen=false;$('#panel').hidden=true;$('#zsel').hidden=true;applyHL();}
+function keepVisible(id){
+  if(!isNarrow())return;const p=P[id],v=vsize(),sx=cam.x+(p.x+BW/2)*cam.s,sy=cam.y+(p.y+BH/2)*cam.s,uh=usableH();
+  if(sy>uh-BH*cam.s*.6||sy<40||sx<20||sx>v.w-20)focusOn(id,cam.s);
+}
+function setSheet(x){st.sheet=x;const el=$('#panel');el.className=x;if(x==='peek'&&st.sel)keepVisible(st.sel);}
+function clearSel(){st.sel=null;st.to=null;panelOpen=false;$('#treeView').classList.remove('sheet');$('#panel').hidden=true;$('#zsel').hidden=true;applyHL();}
 
 /* ---------- részletpanel ---------- */
 const lk=(id,extra)=>`<button class="lk" data-go="${id}">${esc(P[id].name)}${extra?`<small>${esc(extra)}</small>`:''}</button>`;
@@ -233,7 +242,8 @@ function renderPanel(){
   let path='';
   if(st.to){const r=bfsPath(st.sel,st.to);
     path=r?`<p class="hint">Legrövidebb út (${r.length-1} lépés):</p><ol class="path">${r.map(s=>`<li><span class="rel">${s.rel||'kiindulás'}</span>${lk(s.id)}</li>`).join('')}</ol>`:'<p class="hint">Nincs összekötő út az ábrán.</p>';}
-  el.innerHTML=`<button class="x" id="px" aria-label="Bezárás">×</button>
+  el.className=isNarrow()?st.sheet:'';
+  el.innerHTML=`<button class="grab" id="pgrab" aria-label="Panel méretezése"><i></i></button><button class="x" id="px" aria-label="Bezárás">×</button>
     ${p.pre?`<div class="pre">${esc(p.pre)}</div>`:''}<h2>${esc(p.name)}</h2>
     <p class="meta">${[p.note,p.info].filter(Boolean).map(esc).join(' · ')||'Nincs további adat az ábrán.'}</p>
     <p class="meta">${P[st.sel].parFam?'':'Szülei nem szerepelnek az ábrán. '}${A.size?`${A.size} ismert felmenő`:''}${A.size&&D.size?' · ':''}${D.size?`${D.size} leszármazott`:''}</p>
@@ -248,6 +258,11 @@ function renderPanel(){
     ${st.to?`<div class="seg" style="margin-top:8px"><button class="btn" id="pclr">Útvonal törlése</button></div>`:''}${path}
     ${unsure?`<div class="warnbox">Ennél a személynél a szülő–gyermek kapcsolat az ábrán nem egyértelmű, ezért szaggatott vonal jelzi.</div>`:''}`;
   $('#px').onclick=clearSel;
+  {const g=$('#pgrab');let y0=null;
+   g.onpointerdown=e=>{y0=e.clientY;g.setPointerCapture(e.pointerId);};
+   g.onpointerup=e=>{const dy=e.clientY-y0;y0=null;
+     if(dy<-25)setSheet('full');else if(dy>25){if(st.sheet==='full')setSheet('peek');else clearSel();}
+     else setSheet(st.sheet==='peek'?'full':'peek');};}
   el.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>select(b.dataset.go,{keepTo:!!st.to}));
   el.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{st.mode=b.dataset.mode;st.to=null;renderPanel();applyHL();});
   if($('#pclr'))$('#pclr').onclick=()=>{st.to=null;renderPanel();applyHL();};
@@ -292,16 +307,23 @@ document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>showTab(b.dat
 /* ---------- lista ---------- */
 const sortS={k:'name',d:1};
 function renderList(){
-  const rowOf=i=>({id:i,name:P[i].name,info:P[i].info||P[i].note,year:P[i].year,par:parentsOf(i).length,sp:spousesOf(i).length,kid:kidsOf(i).length});
-  let rows=ids.map(rowOf);
+  const q=norm($('#lq').value).split(/\s+/).filter(Boolean);
+  const rowOf=i=>({id:i,name:P[i].name,info:P[i].info||P[i].note,year:P[i].year,kid:kidsOf(i).length});
+  let rows=ids.filter(i=>q.every(x=>hay[i].includes(x))).map(rowOf);
   const cmp={name:(a,b)=>a.name.localeCompare(b.name,'hu'),year:(a,b)=>(a.year||99999)-(b.year||99999),kid:(a,b)=>b.kid-a.kid};
   rows.sort((a,b)=>sortS.d*cmp[sortS.k](a,b));
+  const opt=sortS.k+':'+sortS.d;if([...$('#ls').options].some(o=>o.value===opt))$('#ls').value=opt;
   const th=(k,t)=>`<th data-k="${k}" ${sortS.k===k?`aria-sort="${sortS.d>0?'ascending':'descending'}"`:''}>${t}${sortS.k===k?(sortS.d>0?' ↑':' ↓'):''}</th>`;
-  $('#listBox').innerHTML=`<p class="hint" style="margin:0 0 8px">${rows.length} személy. A fejlécre kattintva rendezhetsz, a névre kattintva a családfán is megnézheted.</p><table><thead><tr>${th('name','Név')}${th('year','Adat / év')}<th>Szülők</th><th>Házastárs</th>${th('kid','Gyermek')}</tr></thead><tbody>`+
-    rows.map(r=>`<tr><td>${r.id&&P[r.id].pre?`<small style="color:var(--muted);font-style:italic">${esc(P[r.id].pre)} </small>`:''}<button class="lk" data-go="${r.id}">${esc(r.name)}</button></td><td class="num">${esc(r.info||'')}</td><td>${parentsOf(r.id).map(x=>esc(P[x].name)).join(' és ')||'<span style="color:var(--muted)">—</span>'}</td><td>${spousesOf(r.id).map(x=>esc(P[x].name)).join(', ')||'<span style="color:var(--muted)">—</span>'}</td><td class="num">${r.kid||''}</td></tr>`).join('')+'</tbody></table>';
+  const none='<span style="color:var(--muted)">—</span>';
+  const names=a=>a.map(x=>esc(P[x].name));
+  $('#listBox').innerHTML=`<p class="hint" style="margin:0 0 8px">${rows.length} személy. A névre kattintva a családfán is megnézheted.</p><table><thead><tr>${th('name','Név')}${th('year','Adat / év')}<th>Szülők</th><th>Házastárs</th>${th('kid','Gyermek')}</tr></thead><tbody>`+
+    rows.map(r=>{const par=names(parentsOf(r.id)),sp=names(spousesOf(r.id));
+      return `<tr><td>${P[r.id].pre?`<small style="color:var(--muted);font-style:italic">${esc(P[r.id].pre)} </small>`:''}<button class="lk" data-go="${r.id}">${esc(r.name)}</button></td><td class="num${r.info?'':' emp'}" data-l="Adat">${esc(r.info||'')}</td><td${par.length?'':' class="emp"'} data-l="Szülők">${par.join(' és ')||none}</td><td${sp.length?'':' class="emp"'} data-l="Házastárs">${sp.join(', ')||none}</td><td class="num${r.kid?'':' emp'}" data-l="Gyermek">${r.kid||''}</td></tr>`;}).join('')+'</tbody></table>';
   $('#listBox').querySelectorAll('th[data-k]').forEach(h=>h.onclick=()=>{const k=h.dataset.k;if(sortS.k===k)sortS.d*=-1;else{sortS.k=k;sortS.d=1;}renderList();});
   $('#listBox').querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{showTab('tree');select(b.dataset.go,{scale:.95});});
 }
+$('#lq').addEventListener('input',renderList);
+$('#ls').addEventListener('change',e=>{const [k,d]=e.target.value.split(':');sortS.k=k;sortS.d=+d;renderList();});
 
 /* ---------- értelmezés ---------- */
 function renderInfo(){
@@ -347,13 +369,14 @@ function renderInfo(){
 }
 
 /* ---------- indítás ---------- */
+function layoutNav(){const nav=document.querySelector('.tabs');if(isNarrow())$('#app').appendChild(nav);else document.querySelector('.top').appendChild(nav);}
+layoutNav();mqM.addEventListener('change',()=>{layoutNav();if(st.sel){renderPanel();$('#panel').hidden=!panelOpen;}drawVP();});
 $('#cnt').textContent=`${ids.length} személy · ${FAM.filter(f=>f.p.length===2).length} házaspár`;
 addEventListener('resize',drawVP);
 document.getElementById('panel').addEventListener('wheel',e=>e.stopPropagation());
 requestAnimationFrame(()=>{
-  const start='abigel';st.sel=start;panelOpen=innerWidth>820;
-  const startSel=()=>{renderPanel();$('#panel').hidden=!panelOpen;applyHL();$('#zsel').hidden=false;};
-  startSel();
-  const p=P[start];Object.assign(cam,camFor(p.x+BW/2,p.y-BH*1.6,.62));applyCam();
+  const start='abigel';st.sel=start;panelOpen=!isNarrow();
+  renderPanel();$('#panel').hidden=!panelOpen;applyHL();$('#zsel').hidden=false;
+  const p=P[start];Object.assign(cam,camFor(p.x+BW/2,p.y-BH*1.6,isNarrow()?.8:.62));applyCam();
 });
 })();
